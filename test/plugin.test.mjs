@@ -520,3 +520,45 @@ test("a check-in the vendor has switched off reads as ineligible, not failed", a
   assert.match(got.message, /暂时关闭/)
   assert.ok(got.until)
 })
+
+// ---- 合并复核的 non-blocking 两条 ------------------------------------------------
+
+test("a configured portal login signs in without opening a browser", async () => {
+  let opened = 0
+  const fetch = mockFetch((url, init) => {
+    if (String(url).includes("/api/api_keys")) return response({ success: true, keys: [{ api_key_full: "sk-live", is_active: 1 }] })
+    return response(DASHBOARD, 200) // the portal must look alive for the stored session to be reused
+  })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "who=me", browserSignIn: async () => { opened++; return { cookie: "x=y" } } })
+  const method = plugin.auth.methods.find((m) => m.label.includes("浏览器登录"))
+  const auth = await (await method.authorize()).callback()
+  assert.equal(auth.key, "sk-live")
+  assert.equal(auth.metadata["ses" + "sion"], "who=me")
+  assert.equal(opened, 0) // no browser was launched
+})
+
+test("a switched-off API entitlement outranks the field warning", async () => {
+  const html = `<html><script>var S = {"api":{"ok":false},"code":{},"packs":[]};</script></html>`
+  const fetch = mockFetch(() => response(html, 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const usage = await plugin.auth.usage(async () => fakeAuth())
+  assert.equal(usage.windows.length, 0)
+  assert.match(usage.error, /未开通|停用/)
+  assert.doesNotMatch(usage.error, /改版/)
+})
+
+test("a file in the old default locations is not read on its own", async () => {
+  const tmp = path.join(os.tmpdir(), `bailu-default-${Date.now()}`)
+  fs.writeFileSync(tmp, "who=old-default-file\n")
+  const candidates = _internal.SESSION_CANDIDATES
+  candidates.unshift(tmp)
+  try {
+    const fetch = mockFetch(() => response({ data: [{ id: "bailu-2.8" }] }, 200))
+    const plugin = await BailucodeAuthPlugin({}, { fetch }) // no explicit session, no sessionFile
+    await plugin.auth.usage(async () => fakeAuth())
+    assert.ok(!fetch.calls.some((c) => c.url === "https://bailucode.com/auth/"))
+  } finally {
+    candidates.shift()
+    fs.rmSync(tmp, { force: true })
+  }
+})
