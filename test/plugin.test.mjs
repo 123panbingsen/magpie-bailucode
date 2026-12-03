@@ -220,7 +220,8 @@ test("usage is null without a key", async () => {
 
 const WALLET = {
   seed: "user@example.com",
-  code: { planRemain: 8000, planQuota: 8000, addonTokens: 13500000 },
+  code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 },
+  claims: [{ id: "checkin", reward: 10500000, sub: "+3,500 Credits · 签到额度", claimed: true }],
   api: { ok: true, quota: 305000000, used: 657, addonRem: 13500000, addonCons: 0, usedEff: 657, quotaEff: 318500000 },
   packs: [{ id: "anthropic", q: 5000000, u: 0 }],
 }
@@ -236,8 +237,8 @@ test("quotaWindows turns the portal wallet into the three lines the dashboard sh
   assert.equal(windows.length, 3)
   const [code, api, pack] = windows
   assert.equal(code.name, "白鹿编码")
-  assert.equal(code.display, "21,500 Credits") // 8,000 plan + 13,500 add-on
-  assert.equal(code.limit, 21500)
+  assert.equal(code.display, "19,500 Credits") // 8,000 plan + 34,500,000/3,000 add-on
+  assert.equal(code.limit, 19500)
   assert.equal(code.used, 0)
 
   assert.equal(api.name, "API 平台")
@@ -602,4 +603,12 @@ test("a portal that is down fails the run instead of asking for a person", async
     assert.equal(got.outcome, "failed", `${status} with ${String(body).slice(0, 8)} should be failed`)
     assert.match(got.message, /HTTP |失败/)
   }
+})
+
+test("without a credit-quoting claim the add-on is shown in tokens, not guessed", async () => {
+  const wallet = { code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 }, api: {}, packs: [], claims: [] }
+  const [code] = quotaWindows(wallet, DASHBOARD)
+  assert.match(code.display, /8,000 \/ 8,000 Credits/)
+  assert.match(code.display, /3450 万 Tokens/) // 34,500,000 in 万
+  assert.equal(code.limit, 8000)
 })

@@ -205,6 +205,18 @@ const numberOr = (value) => {
   return Number.isFinite(n) ? n : undefined
 }
 
+// tokens per credit, as the portal itself states it: a claim whose reward is
+// in tokens and whose line quotes credits ("+3,500 Credits"). 0 when unknown.
+function tokensPerCredit(S) {
+  for (const claim of Array.isArray(S?.claims) ? S.claims : []) {
+    const credits = /\+\s*([\d,]+)\s*Credits/i.exec(String(claim?.sub || ""))
+    const reward = Number(claim?.reward) || 0
+    if (!credits || reward <= 0) continue
+    const n = Number(credits[1].replace(/,/g, ""))
+    if (n > 0) return reward / n
+  }
+  return 0
+}
 // windows, as magpie draws them: used is a percentage, display is the line.
 // A row whose source fields are absent is left out: an unknown balance must
 // not read as an empty one.
@@ -217,14 +229,18 @@ function quotaWindows(S, html, now = new Date()) {
   const planQuota = numberOr(code.planQuota)
   const addonTokens = numberOr(code.addonTokens)
   if (planRemain !== undefined && planQuota !== undefined) {
-    const addonCredits = (addonTokens ?? 0) / 1000 // 1,000 tokens = 1 credit
-    const creditsLeft = planRemain + addonCredits
+    const rate = tokensPerCredit(S) // tokens per credit, from the portal's own words
+    const addonCredits = rate > 0 ? (addonTokens ?? 0) / rate : undefined
+    const creditsLeft = addonCredits === undefined ? planRemain : planRemain + addonCredits
     windows.push({
       name: "白鹿编码",
       used: planQuota > 0 ? Math.max(0, Math.min(100, ((planQuota - planRemain) / planQuota) * 100)) : 0,
       amount: creditsLeft,
-      limit: planQuota + addonCredits,
-      display: `${fmtNum(creditsLeft)} Credits`,
+      limit: addonCredits === undefined ? planQuota : planQuota + addonCredits,
+      display:
+        addonCredits === undefined
+          ? `${fmtNum(planRemain)} / ${fmtNum(planQuota)} Credits（附加 ${fmtCN(addonTokens ?? 0)} Tokens）`
+          : `${fmtNum(creditsLeft)} Credits`,
       unit: "credits",
     })
   }
