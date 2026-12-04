@@ -612,3 +612,17 @@ test("without a credit-quoting claim the add-on is shown in tokens, not guessed"
   assert.match(code.display, /3450 万 Tokens/) // 34,500,000 in 万
   assert.equal(code.limit, 8000)
 })
+
+test("a failed read keeps the last good wallet with an as-of note", async () => {
+  let calls = 0
+  const fetch = mockFetch(() => {
+    calls++
+    return calls === 1 ? response(DASHBOARD, 200) : response("", 502)
+  })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", usageTtlMs: 0 })
+  const first = await plugin.auth.usage(async () => fakeAuth())
+  assert.equal(first.windows.length, 3)
+  const second = await plugin.auth.usage(async () => fakeAuth())
+  assert.equal(second.windows.length, 3) // the numbers are still there
+  assert.match(second.error, /之前那次成功|旧读数/)
+})

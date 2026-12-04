@@ -24,6 +24,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
+import https from "node:https"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
@@ -553,6 +554,49 @@ async function claimOne(cookie, target, ticket, fetchImpl = fetchImplGlobal) {
   }
   return { status: res.status, data }
 }
+// A fetch that always talks direct: node:https does not read the proxy env, so
+// the proxy flapping cannot take the wallet or the model list down with it.
+// Same response surface as fetch for the fields this plugin uses.
+function directFetch(url, init = {}) {
+  return new Promise((resolve, reject) => {
+    let u
+    try {
+      u = new URL(String(url))
+    } catch (error) {
+      reject(error)
+      return
+    }
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        port: u.port || (u.protocol === "https:" ? 443 : 80),
+        path: u.pathname + u.search,
+        method: init.method || "GET",
+        headers: init.headers || {},
+        agent: false,
+        timeout: 20_000,
+      },
+      (res) => {
+        const chunks = []
+        res.on("data", (c) => chunks.push(c))
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8")
+          const status = res.statusCode || 0
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: new Headers(Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]))),
+            text: async () => text,
+          })
+        })
+      }
+    )
+    req.on("timeout", () => req.destroy(new Error("timeout")))
+    req.on("error", reject)
+    if (init.body) req.write(String(init.body))
+    req.end()
+  })
+}
 // ---- the plugin --------------------------------------------------------------
 
 export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {}) {
@@ -561,9 +605,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       client?.app?.log?.({ body: { service: "bailucode", level: "info", message } })
     } catch {}
   }
-  const fetchImpl = typeof options.fetch === "function" ? options.fetch : (...args) => globalThis.fetch(...args)
+  const fetchImpl = typeof options.fetch === "function" ? options.fetch : directFetch
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
   const usageCache = new Map()
+  const lastGood = new Map()
 
   const metaOf = (auth) => auth?.metadata ?? {}
   const baseOf = (auth) => normalizeBase(metaOf(auth).baseURL || options.baseURL || auth?.baseURL || BASE)
@@ -705,7 +750,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const session = readSession(auth)
       const scope = `${base}|${key.slice(-8)}|${session ? "session" : "key"}`
       const hit = usageCache.get(scope)
-      if (hit && Date.now() - hit.at < USAGE_TTL) return hit.value
+      if (hit && Date.now() - hit.at < Number(options.usageTtlMs ?? USAGE_TTL)) return hit.value
 
       let value
       if (session) {
@@ -749,6 +794,14 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
                 ? { plan: "BAILU Open Platform", error: `API key 无效或已过期，去 ${KEY_PAGE} 重新生成` }
                 : { plan: "BAILU Open Platform", error: error?.message || "无法访问 BAILU 网关" }
         }
+      }
+      if (value?.windows?.length) {
+        lastGood.set(scope, value)
+      } else if (value?.error && lastGood.has(scope)) {
+        // 读出错了：保留上次成功的三行，并在错误里写明那是旧读数
+        const prev = lastGood.get(scope)
+        const at = new Date().toLocaleTimeString("zh-CN", { hour12: false })
+        value = { ...prev, error: `${value.error}（显示的是 ${at} 之前那次成功的读数）` }
       }
       usageCache.set(scope, { at: Date.now(), value })
       return value
