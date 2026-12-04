@@ -354,6 +354,105 @@ async function cdpSession(port, timeoutMs = 20000) {
 
 const fetchImplGlobal = (...args) => globalThis.fetch(...args)
 
+// The dashboard's own usage numbers come from check_session: credits_used,
+// api_tokens_used and the directed packs are live there, where the page's
+// embedded wallet lags (it showed api.used = 0 after a million tokens).
+async function portalSession(cookie, fetchImpl = fetchImplGlobal) {
+  const res = await fetchImpl("https://bailucode.com/api/auth", {
+    method: "POST",
+    headers: {
+      cookie,
+      "user-agent": `magpie-bailucode/${VERSION}`,
+      accept: "application/json",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ action: "check_session" }),
+    signal: AbortSignal.timeout(TIMEOUT),
+  })
+  const text = await res.text()
+  let body = null
+  try {
+    body = text ? JSON.parse(text) : null
+  } catch {
+    body = null
+  }
+  if (!res.ok || !body?.success || !body?.user) {
+    const error = new Error(body?.message || `check_session 失败（HTTP ${res.status}）`)
+    error.status = res.status
+    throw error
+  }
+  return body.user
+}
+
+// windows straight from the session: what the portal itself calls 已用.
+function sessionWindows(user) {
+  const n = (value) => {
+    if (value === null || value === undefined || value === "") return undefined
+    const x = Number(value)
+    return Number.isFinite(x) ? x : undefined
+  }
+  const pct = (used, limit) => (limit > 0 ? Math.max(0, Math.min(100, (used / limit) * 100)) : 0)
+  const windows = []
+
+  const planUsed = n(user?.credits_used), planQuota = n(user?.credits_quota)
+  if (planUsed !== undefined && planQuota !== undefined) {
+    windows.push({
+      name: "白鹿编码",
+      used: pct(planUsed, planQuota),
+      amount: planQuota - planUsed,
+      limit: planQuota,
+      display: `${fmtNum(planQuota - planUsed)} / ${fmtNum(planQuota)} Credits`,
+      unit: "credits",
+    })
+  }
+  const addon = n(user?.credits_addon_remaining), addonUsed = n(user?.credits_addon_consumed)
+  if (addon !== undefined) {
+    windows.push({
+      name: "附加 Credits",
+      used: pct(addonUsed ?? 0, (addonUsed ?? 0) + addon),
+      amount: addon,
+      limit: (addonUsed ?? 0) + addon,
+      display: `剩 ${fmtNum(addon)} Credits`,
+      unit: "credits",
+      aside: true,
+    })
+  }
+
+  const apiUsed = n(user?.api_tokens_used), apiQuota = n(user?.api_tokens_quota)
+  if (apiUsed !== undefined && apiQuota !== undefined) {
+    windows.push({
+      name: "API 平台",
+      used: pct(apiUsed, apiQuota),
+      amount: apiUsed,
+      limit: apiQuota,
+      display: `${fmtNum(apiUsed)} / ${fmtCN(apiQuota)} Tokens`,
+      unit: "tokens",
+    })
+  }
+
+  let packs = user?.api_directed_packs
+  if (typeof packs === "string") {
+    try {
+      packs = JSON.parse(packs)
+    } catch {
+      packs = null
+    }
+  }
+  for (const [id, pack] of Object.entries(packs || {})) {
+    const total = n(pack?.q), used = n(pack?.u)
+    if (total === undefined || used === undefined || total <= 0) continue
+    windows.push({
+      name: PACK_LABELS[id] ?? `${id} 定向`,
+      used: pct(used, total),
+      amount: used,
+      limit: total,
+      display: `剩 ${fmtCN(Math.max(0, total - used))} / 共 ${fmtCN(total)} Tokens`,
+      unit: "tokens",
+      aside: true,
+    })
+  }
+  return windows
+}
 // The signed-in dashboard page, read-only. `var S = {...}` is its wallet.
 async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
   const res = await fetchImpl(PORTAL, {
@@ -802,7 +901,14 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       if (session) {
         try {
           const { wallet, html, email } = await portalWallet(session, fetchImpl)
-          const windows = quotaWindows(wallet, html)
+          // 先用 check_session 的实时数字（已用/剩余都在那儿），页面钱包只作兜底
+          let windows = []
+          try {
+            windows = sessionWindows(await portalSession(session, fetchImpl))
+          } catch (error) {
+            log(`BAILU: check_session failed — ${error?.message || error}`)
+          }
+          if (!windows.length) windows = quotaWindows(wallet, html)
           value = {
             plan: "白鹿通行证",
             windows,
@@ -995,6 +1101,7 @@ export const _internal = {
   resetsAtFrom,
   fmtCN,
   cookieHeader,
+  sessionWindows,
   workingKey,
   parseDevToolsPort,
   SESSION_CANDIDATES,

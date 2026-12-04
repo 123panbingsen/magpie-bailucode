@@ -6,7 +6,7 @@ import path from "node:path"
 
 import { BailucodeAuthPlugin, _internal } from "../index.mjs"
 
-const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
+const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, sessionWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
 
 function fakeAuth(metadata = {}) {
   return { type: "api", key: "sk-live-test", metadata }
@@ -625,4 +625,26 @@ test("a failed read keeps the last good wallet with an as-of note", async () => 
   const second = await plugin.auth.usage(async () => fakeAuth())
   assert.equal(second.windows.length, 3) // the numbers are still there
   assert.match(second.error, /之前那次成功|旧读数/)
+})
+
+// ---- 用量来自 check_session（页面钱包会滞后） -----------------------------------
+
+const USER = {
+  credits_quota: 8000, credits_used: 0, credits_remaining: 8000,
+  credits_addon_remaining: 18500, credits_addon_consumed: 0,
+  api_tokens_quota: 320000000, api_tokens_used: 1103004,
+  api_directed_packs: JSON.stringify({ anthropic: { c: "2026-12-04", q: 20000000, u: 0 } }),
+}
+
+test("the session numbers are the card, with the usage the portal really counts", () => {
+  const rows = sessionWindows(USER)
+  assert.deepEqual(
+    rows.map((r) => r.display),
+    ["8,000 / 8,000 Credits", "剩 18,500 Credits", "1,103,004 / 3.2 亿 Tokens", "剩 2000 万 / 共 2000 万 Tokens"]
+  )
+  assert.equal(rows.find((r) => r.name === "API 平台").amount, 1103004) // the tokens really spent
+})
+
+test("a session without the numbers draws nothing rather than zeros", () => {
+  assert.deepEqual(sessionWindows({}), [])
 })
