@@ -26,7 +26,20 @@
 - 额度在登录后的 `https://bailucode.com/auth/` 页面里，钱包整个塞在 `var S = {...}`
 - 请求身份很关键：**伪装浏览器 UA 会被 Cloudflare 拦**（403 验证页）；诚实的客户端 UA（`magpie-bailucode/<version>`）才放行
 
-## 4. 额度怎么算（0.6.3 起）
+## 4. 额度怎么算（0.6.6 起）
+
+**用量的权威来源是 `POST /api/auth {"action":"check_session"}` 的 `user` 对象**，不是页面里那个 `var S`：页面的 `api.used` / `packs[].u` 会滞后（调了一百万 token 之后仍显示 0），而 `check_session` 是实时的。
+
+| 卡片行 | 来自 `user.*` | 说明 |
+| --- | --- | --- |
+| 白鹿编码 | `credits_used` / `credits_quota` | 计划额度；编码 Credits 与 API 平台分开计 |
+| 附加 Credits | `credits_addon_remaining` / `credits_addon_consumed` | aside 行 |
+| API 平台 | `api_tokens_used` / `api_tokens_quota` | 实时，已用会真的涨 |
+| 定向额度 | `api_directed_packs`（**字符串化的 JSON**） | 每项 `q/u` |
+
+页面钱包（`var S`）只作兜底：`check_session` 拿不到时才用，并按 §4.1 的旧办法换算。
+
+### 4.1 兜底：页面钱包的换算（0.6.3）
 
 | 卡片行 | 来源 | 备注 |
 | --- | --- | --- |
@@ -79,15 +92,32 @@ magpie provider test bailucode   →  ✓ chat  4563 ms · bailu-2.9-preview
 日志                              →  BAILU: quota read — 3 window(s)
 ```
 
+### 6.1 第二个修复（00:30 前后）：用量不在额度里
+
+现象：卡片 `API 平台 0 / 375,500,000 · 已用 0%`，但我明明调用了上百万 token。
+
+原因：我一直在读页面内嵌的 `var S`，它的 `api.used`、`packs[].u` 是**滞后的**（同一时刻 `check_session` 已经是 `api_tokens_used = 1,103,004`）。门户自己的「用量统计」页（`/dashboard/`，脚本 `js/usage.js` / `js/dashboard.js`）用的正是 `check_session` 里的 `credits_used` / `api_tokens_used`。
+
+改法：`usage()` 先调 `portalSession()`（`check_session`）→ `sessionWindows(user)` 生成四行；失败才退回页面钱包。`api_directed_packs` 是字符串化 JSON，要 `JSON.parse`。
+
+实测（00:38）：
+
+```
+白鹿编码        8,000 / 8,000 Credits      used 0%
+附加 Credits    剩 18,500 Credits
+API 平台        1,314,052 / 3.2 亿 Tokens  used 0.411%
+Anthropic 定向  剩 2000 万 / 共 2000 万
+```
+
 ## 7. 还没做完 / 下一步
 
-1. **把 0.6.5 推上去**：本地已 commit（`fetchEither` + `plainHeaders`），GitHub 今晚一直 `Connection was reset`（代理和直连都试过）。等网络好了：
+1. **把 0.6.6 推上去**：本地已 commit（`fetchEither` + `plainHeaders` + `check_session` 用量），GitHub 今晚一直 `Connection was reset`（代理和直连都试过）。等网络好了：
    ```bash
    cd C:/Users/Administrator/magpie-plugins/magpie-bailucode
-   git push origin main && git push -f origin v0.6.5
+   git push origin main && git push -f origin v0.6.6
    ```
    然后把同样的改动同步到 `community/packages/bailucode`（`tools/sync-community-060.mjs` → 记得恢复英文 README 再跑 `patch-community-readme3.mjs`），`bun test` + `bun scripts/check.mjs` 过了再推 PR 分支。
-2. **本机 magpie 里的副本是手改的**（`b031bdc@@@1/index.mjs`）。推上去之后 `magpie plugin update` 会被覆盖成正式版 —— 那正好，只要 0.6.5 里带着这两处修复。
+2. **本机 magpie 里的副本是手改的**（`c8fb92e@@@1/index.mjs`，即 0.6.5 目录里放了 0.6.6 的 index）。推上去之后 `magpie plugin update` 会被覆盖成正式版 —— 那正好，只要 0.6.6 里带着这三处修复（传输 fallback、请求头、check_session 用量）。
 3. 想真正自动签到：只能等白鹿放开，或官方给带签名的接口。别再试解 Cap。
 4. 社区主线还是 **0.6.3**（PR #1719 已合并）；0.6.4/0.6.5 的传输层修复只在本机。要同步就按第 1 条走。
 
