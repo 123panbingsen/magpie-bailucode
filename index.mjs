@@ -574,21 +574,27 @@ function directFetch(url, init = {}) {
         method: init.method || "GET",
         headers: init.headers || {},
         agent: false,
-        timeout: 20_000,
+        family: 4, // the portal's IPv6 answers time out from this network
+        timeout: 30_000,
       },
       (res) => {
-        const chunks = []
-        res.on("data", (c) => chunks.push(c))
-        res.on("end", () => {
-          const text = Buffer.concat(chunks).toString("utf8")
-          const status = res.statusCode || 0
-          resolve({
-            ok: status >= 200 && status < 300,
-            status,
-            headers: new Headers(Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]))),
-            text: async () => text,
-          })
+        const headers = new Headers()
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(", ") : String(value))
+        }
+        // a real Response, so the AI SDK can stream it (SSE) as usual
+        const body = new ReadableStream({
+          start(controller) {
+            res.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)))
+            res.on("end", () => {
+              try {
+                controller.close()
+              } catch {}
+            })
+            res.on("error", (error) => controller.error(error))
+          },
         })
+        resolve(new Response(body, { status: res.statusCode || 0, headers }))
       }
     )
     req.on("timeout", () => req.destroy(new Error("timeout")))
@@ -597,6 +603,7 @@ function directFetch(url, init = {}) {
     req.end()
   })
 }
+
 // ---- the plugin --------------------------------------------------------------
 
 export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {}) {
@@ -683,7 +690,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     async loader(getAuth) {
       const auth = await getAuth()
       if (auth?.type !== "api" || !auth.key) return {}
-      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth) }
+      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth), fetch: directFetch }
     },
     methods: [
       {
