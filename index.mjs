@@ -581,13 +581,37 @@ function directFetch(url, init = {}) {
       reject(error)
       return
     }
+// node:https takes a plain object; a Headers instance or a pair list would be
+// sent as nothing at all, which is how a request lost its Authorization.
+function plainHeaders(headers) {
+  const out = {}
+  if (!headers) return out
+  if (typeof headers.forEach === "function" && typeof headers.entries !== "function") {
+    headers.forEach((value, key) => {
+      if (value !== undefined && value !== null) out[key] = String(value)
+    })
+    return out
+  }
+  if (typeof headers.entries === "function") {
+    for (const [key, value] of headers.entries()) out[key] = String(value)
+    return out
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) if (value !== undefined && value !== null) out[key] = String(value)
+    return out
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (value !== undefined && value !== null) out[key] = Array.isArray(value) ? value.join(", ") : String(value)
+  }
+  return out
+}
     const req = https.request(
       {
         hostname: u.hostname,
         port: u.port || (u.protocol === "https:" ? 443 : 80),
         path: u.pathname + u.search,
         method: init.method || "GET",
-        headers: init.headers || {},
+        headers: plainHeaders(init.headers),
         agent: false,
         family: 4, // the portal's IPv6 answers time out from this network
         timeout: 30_000,
