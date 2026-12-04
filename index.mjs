@@ -557,6 +557,21 @@ async function claimOne(cookie, target, ticket, fetchImpl = fetchImplGlobal) {
 // A fetch that always talks direct: node:https does not read the proxy env, so
 // the proxy flapping cannot take the wallet or the model list down with it.
 // Same response surface as fetch for the fields this plugin uses.
+// Direct first, then the proxy environment: on this network each path has
+// been the only working one for days at a time, so the plugin tries both.
+async function fetchEither(url, init = {}) {
+  try {
+    return await directFetch(url, init)
+  } catch (directError) {
+    if (typeof globalThis.fetch !== "function") throw directError
+    const viaProxy = await globalThis.fetch(url, init).catch((error) => {
+      error.message = `${directError.message}; then ${error.message}`
+      throw error
+    })
+    return viaProxy
+  }
+}
+
 function directFetch(url, init = {}) {
   return new Promise((resolve, reject) => {
     let u
@@ -612,7 +627,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       client?.app?.log?.({ body: { service: "bailucode", level: "info", message } })
     } catch {}
   }
-  const fetchImpl = typeof options.fetch === "function" ? options.fetch : directFetch
+  const fetchImpl = typeof options.fetch === "function" ? options.fetch : fetchEither
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
   const usageCache = new Map()
   const lastGood = new Map()
@@ -690,7 +705,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     async loader(getAuth) {
       const auth = await getAuth()
       if (auth?.type !== "api" || !auth.key) return {}
-      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth), fetch: directFetch }
+      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth), fetch: fetchEither }
     },
     methods: [
       {
