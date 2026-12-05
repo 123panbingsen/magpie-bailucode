@@ -237,18 +237,21 @@ test("quotaWindows turns the portal wallet into the three lines the dashboard sh
   assert.equal(windows.length, 3)
   const [code, api, pack] = windows
   assert.equal(code.name, "白鹿编码")
-  assert.equal(code.display, "19,500 Credits") // 8,000 plan + 34,500,000/3,000 add-on
+  assert.equal(code.display, "已用 0 / 8,000 Credits（附加 3450 万 Tokens）") // the add-on rides along in text
+  assert.equal(code.amount, 0) // used, not remaining — the host prints amount / limit
   assert.equal(code.limit, 19500)
   assert.equal(code.used, 0)
 
-  assert.equal(api.name, "API 平台")
-  assert.equal(api.display, "657 / 3.18 亿 Tokens")
+  assert.equal(api.name, "API 平台（已用 0.0002%）") // 657 / 318.5M: the host's "0.0%" said nothing
+  assert.equal(api.display, "已用 657 / 3.18 亿 Tokens")
+  assert.equal(api.amount, 657)
   assert.equal(api.limit, 318500000)
   assert.ok(api.used < 0.01)
   assert.equal(api.resetsAt, "2026-12-02T16:00:00.000Z") // 12月3日 00:00 +08:00
 
   assert.equal(pack.name, "Anthropic 协议 定向")
-  assert.equal(pack.display, "剩 500 万 / 共 500 万 Tokens")
+  assert.equal(pack.display, "已用 0 / 共 500 万 Tokens")
+  assert.equal(pack.amount, 0)
   assert.equal(pack.aside, true)
 })
 
@@ -608,7 +611,7 @@ test("a portal that is down fails the run instead of asking for a person", async
 test("without a credit-quoting claim the add-on is shown in tokens, not guessed", async () => {
   const wallet = { code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 }, api: {}, packs: [], claims: [] }
   const [code] = quotaWindows(wallet, DASHBOARD)
-  assert.match(code.display, /8,000 \/ 8,000 Credits/)
+  assert.match(code.display, /已用 0 \/ 8,000 Credits/)
   assert.match(code.display, /3450 万 Tokens/) // 34,500,000 in 万
   assert.equal(code.limit, 8000)
 })
@@ -628,9 +631,11 @@ test("the session numbers are the card, with the usage the portal really counts"
   const rows = sessionWindows(USER)
   assert.deepEqual(
     rows.map((r) => r.display),
-    ["8,000 / 8,000 Credits", "剩 18,500 Credits", "1,103,004 / 3.2 亿 Tokens", "剩 2000 万 / 共 2000 万 Tokens"]
+    ["已用 0 / 8,000 Credits", "已用 0 / 共 18,500 Credits", "已用 1,103,004 / 3.2 亿 Tokens", "已用 0 / 共 2000 万 Tokens"]
   )
-  assert.equal(rows.find((r) => r.name === "API 平台").amount, 1103004) // the tokens really spent
+  const api = rows.find((r) => r.name === "API 平台（已用 0.34%）")
+  assert.ok(api, `the precise share rides in the name: ${rows.map((r) => r.name).join(", ")}`)
+  assert.equal(api.amount, 1103004) // the tokens really spent
 })
 
 test("a session without the numbers draws nothing rather than zeros", () => {
